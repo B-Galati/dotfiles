@@ -323,9 +323,9 @@ review() {
     else
         prompt+=" Pass 1: run '/code-review high origin/${target}...HEAD --max-findings all'."
     fi
-    # One pass misses findings: rerun until a pass brings nothing new, as /implement auto does.
-    prompt+=" Passes 2 and 3: rerun '/code-review high origin/${target}...HEAD --max-findings all' alone; after the range, list every finding found so far (file:line and the problem) and ask for new ones only. Stop after a pass that brings no new surviving finding."
-    prompt+=" Challenge every finding that '/v3-code-review' did not already challenge: a read-only sub-agent tries to refute it from the code at its file:line. It survives only if refutation fails; drop it if the diff did not introduce it, or if a bug finding has no concrete failing scenario. A performance claim is also checked on an adverse input."
+    # One pass misses findings, but later passes only bring minor points: 3 passes at most, as /implement auto does.
+    prompt+=" Passes 2 and 3: rerun '/code-review high origin/${target}...HEAD --max-findings all' alone; after the range, list every finding found so far (file:line and the problem) and ask for new ones only. Stop after a pass that brings no new surviving finding, and never run a fourth pass, even if pass 3 brings new findings."
+    prompt+=" Challenge every finding that pass 1 did not already challenge: a read-only sub-agent tries to refute it from the code at its file:line. It survives only if refutation fails; drop it if the diff did not introduce it, or if a bug finding has no concrete failing scenario. A performance claim is also checked on an adverse input."
     prompt+=" Wait until every pass and every challenger has returned. Output: surviving findings (file:line, scenario), the passes run, then false positives with a one-line reason."
     prompt+=" Then draft one MR comment per surviving finding, in French, without posting it: simple, polite and kind, with the evidence (file:line, scenario, the rule or ticket line it contradicts)."
     prompt+=" Before drafting, check each finding against those threads: drop it, or reply in the thread instead of opening a new one, when the author already answered it."
