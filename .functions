@@ -330,7 +330,7 @@ review() {
     prompt+=" Then draft one MR comment per surviving finding, in French, without posting it: simple, polite and kind, with the evidence (file:line, scenario, the rule or ticket line it contradicts)."
     prompt+=" Before drafting, check each finding against those threads: drop it, or reply in the thread instead of opening a new one, when the author already answered it."
     prompt+=" Phrase each comment by confidence. A doubt or an optional point is a question, with the fix offered as an option: anything the MR description, its threads, its ticket or the behaviour already on origin/${target} could explain counts as a doubt. Only a clear error or omission, proven with high confidence, is a change request, asked politely and kindly. Thank the author."
-    tclaude --model opus[1m] --permission-mode auto -w "#${mr_id}" -n "review ${source} ${mr_id}" "$prompt"
+    tclaude --model opus[1m] --effort high --permission-mode auto -w "#${mr_id}" -n "review ${source} ${mr_id}" "$prompt"
 }
 
 # Open a new tmux window split side by side, the left pane running `claude <args>`
