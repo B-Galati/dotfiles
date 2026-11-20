@@ -274,13 +274,39 @@ glab_cancel_user_pipelines() {
 }
 
 # Start a Claude review of a GitLab MR in a dedicated git worktree
-# Usage: review <mr-url|mr-id>
+# Usage: review [--model <model>] [--effort <low|medium|high|xhigh|max>] <mr-url|mr-id>
 review() {
-    local mr="$1"
+    # --model and --effort apply to the session, every agent and the /code-review level
+    local usage="Usage: review [--model <model>] [--effort <low|medium|high|xhigh|max>] <mr-url|mr-id>"
+    local model="opus" effort="high" mr=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --model|--effort)
+                if [ $# -lt 2 ]; then
+                    output_error "$1 requires a value. $usage"
+                    return 1
+                fi
+                [ "$1" = "--model" ] && model="$2" || effort="$2"
+                shift 2
+                ;;
+            -*) output_error "Unknown option: $1. $usage"; return 1 ;;
+            *) mr="$1"; shift ;;
+        esac
+    done
 
     if [ -z "$mr" ]; then
-        output_error "MR url or id is required. Usage: review <mr-url|mr-id>"
+        output_error "MR url or id is required. $usage"
         return 1
+    fi
+
+    if [ -z "$model" ]; then
+        output_error "--model must not be empty. $usage"
+        return 1
+    fi
+
+    if [[ ! "$effort" =~ ^(low|medium|high|xhigh|max)$ ]]; then
+        output_error "--effort must be low, medium, high, xhigh or max, got: $effort. $usage"
+        return 6
     fi
 
     if ! command -v claude &> /dev/null; then
@@ -319,18 +345,22 @@ review() {
     prompt+=" Read 'glab mr view ${mr_id}' for the intent, and its discussion threads ('glab api projects/:id/merge_requests/${mr_id}/discussions'): the author may already justify a choice there."
     # Kalos ships its own review skill, which already challenges its findings.
     if [[ "$(git remote get-url origin)" == *kalos/app.git ]]; then
-        prompt+=" Pass 1: run '/v3-code-review origin/${target}'."
+        prompt+=" Pass 1: run '/v3-code-review --effort ${effort} --model ${model} origin/${target}'."
     else
-        prompt+=" Pass 1: run '/code-review high origin/${target}...HEAD --max-findings all'."
+        prompt+=" Pass 1: run '/code-review ${effort} origin/${target}...HEAD --max-findings all'."
     fi
-    # One pass misses findings, but later passes only bring minor points: 3 passes at most, as /implement auto does.
-    prompt+=" Passes 2 and 3: rerun '/code-review high origin/${target}...HEAD --max-findings all' alone; after the range, list every finding found so far (file:line and the problem) and ask for new ones only. Stop after a pass that brings no new surviving finding, and never run a fourth pass, even if pass 3 brings new findings."
-    prompt+=" Challenge every finding that pass 1 did not already challenge: a read-only sub-agent tries to refute it from the code at its file:line. It survives only if refutation fails; drop it if the diff did not introduce it, or if a bug finding has no concrete failing scenario. A performance claim is also checked on an adverse input."
-    prompt+=" Wait until every pass and every challenger has returned. Output: surviving findings (file:line, scenario), the passes run, then false positives with a one-line reason."
+    # One pass misses findings, but later passes only bring minor points: 2 passes at most, as /implement does.
+    # The /code-review level sets both its recipe and its agent's effort:
+    # high costs about 6x low, but low skips test files.
+    # Run /code-review in this session, not through a sub-agent, so that its fork gets this session's model (--model).
+    prompt+=" Run every /code-review yourself, never through a sub-agent."
+    prompt+=" Pass 2: rerun '/code-review ${effort} origin/${target}...HEAD --max-findings all' alone; after the range, list every finding pass 1 found (file:line and the problem), not the ones from the MR threads, and ask for new ones only. Never run a third pass, even if pass 2 brings new findings."
+    prompt+=" Challenge every finding that pass 1 did not already challenge (with model ${model} effort ${effort}): a read-only sub-agent tries to refute it from the code at its file:line. It survives only if refutation fails; drop it if the diff did not introduce it, or if a bug finding has no concrete failing scenario. A performance claim is also checked on an adverse input."
+    prompt+=" Wait until every pass and every challenger has returned. Output: surviving findings (file:line, scenario), the passes run, every lookup a pass or a challenger says was refused (by a hook or a permission), then false positives with a one-line reason."
     prompt+=" Then draft one MR comment per surviving finding, in French, without posting it: simple, polite and kind, with the evidence (file:line, scenario, the rule or ticket line it contradicts)."
     prompt+=" Before drafting, check each finding against those threads: drop it, or reply in the thread instead of opening a new one, when the author already answered it."
     prompt+=" Phrase each comment by confidence. A doubt or an optional point is a question, with the fix offered as an option: anything the MR description, its threads, its ticket or the behaviour already on origin/${target} could explain counts as a doubt. Only a clear error or omission, proven with high confidence, is a change request, asked politely and kindly. Thank the author."
-    tclaude --model opus[1m] --effort high --permission-mode auto -w "#${mr_id}" -n "review ${source} ${mr_id}" "$prompt"
+    tclaude --model "$model" --effort "${effort}" --permission-mode auto -w "#${mr_id}" -n "review ${source} ${mr_id}" "$prompt"
 }
 
 # Open a new tmux window split side by side, the left pane running `claude <args>`
