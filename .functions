@@ -435,6 +435,10 @@ tclaude() {
     tmux send-keys -t "$claude_pane" Enter
     tmux select-pane -t "$claude_pane"
 
+    if [ "${TCLAUDE_AUTO_SNAPSHOT:-true}" = "true" ]; then
+        _tclaude_auto_snapshot "$claude_pane"
+    fi
+
     if [ "$follow_worktree" != "true" ]; then
         return
     fi
@@ -457,4 +461,180 @@ tmux_follow_worktree() {
     done
     output_error "Pane ${pane} is gone"
     return 1
+}
+
+# Print the session files of the Claude Code sessions still running
+_tclaude_live_session_files() {
+    local file pid proc_start
+    while IFS= read -r file; do
+        read -r pid proc_start < <(jq -r '"\(.pid) \(.procStart)"' "$file")
+        # A session file can outlive its process, and its pid be given to another one after a reboot:
+        # the process is the session's only if it started at the recorded time (field 22 of /proc/<pid>/stat)
+        if [ "$(awk '{sub(/.*\) /, ""); print $20}' "/proc/${pid}/stat" 2> /dev/null)" = "$proc_start" ]; then
+            echo "$file"
+        fi
+    done < <(find ~/.claude/sessions -name '*.json' 2> /dev/null)
+}
+
+# Print the tclaude commands that resume the Claude Code sessions running in the current tmux session
+# Usage: tclaude_resume
+tclaude_resume() {
+    if [ -z "$TMUX" ]; then
+        output_error "tclaude_resume must be run inside a tmux session"
+        return 1
+    fi
+
+    local file live_files=()
+    while IFS= read -r file; do
+        live_files+=("$file")
+    done < <(_tclaude_live_session_files)
+
+    if [ ${#live_files[@]} -eq 0 ]; then
+        output_error "No Claude Code session is running"
+        return 1
+    fi
+
+    # One line per session of this tmux session: root, worktree, id, title, ambiguous title.
+    # "tmux" holds "<session>:<window id>.<pane id>".
+    # A derived name ("claude-72") is not one a session can be resumed by.
+    local sessions
+    sessions=$(jq -rs --arg panes "$(tmux list-panes -s -F '#{pane_id}')" '
+        ($panes | split("\n")) as $panes
+        | map(select(.tmux != null and ((.tmux | split(".") | last) as $pane | $panes | any(. == $pane))))
+        | map(.title = (if .nameSource == "derived" then null else .name end))
+        | map(.root = (.cwd | split("/.claude/worktrees/")[0]))
+        | (group_by(.title) | map(select(length > 1) | .[0].title)) as $ambiguous
+        | sort_by(.root, .startedAt)[]
+        | [
+            .root,
+            (.cwd | split("/.claude/worktrees/")[1] // "" | split("/")[0] // ""),
+            .sessionId,
+            .title // "",
+            (.title as $title | if $ambiguous | any(. == $title) then "1" else "" end)
+        ]
+        | join("\u001f")
+    ' "${live_files[@]}")
+
+    if [ -z "$sessions" ]; then
+        output_error "No Claude Code session is running in this tmux session"
+        return 1
+    fi
+
+    local root worktree id title ambiguous last_root="" resume
+    while IFS=$'\x1f' read -r root worktree id title ambiguous; do
+        if [ "$root" != "$last_root" ]; then
+            last_root="$root"
+            printf 'cd %q\n' "$root"
+        fi
+
+        # An id is the only unambiguous target; -n keeps a readable tmux window name.
+        resume="tclaude -r ${id}"
+        if [ -n "$title" ] && [ -z "$ambiguous" ]; then
+            resume="tclaude -r $(printf '%q' "$title")"
+        elif [ -n "$title" ]; then
+            resume+=" -n $(printf '%q' "$title")"
+        fi
+        if [ -n "$worktree" ]; then
+            resume+=" -w $(printf '%q' "$worktree")"
+        fi
+        echo "$resume"
+    done <<< "$sessions"
+}
+
+# Print the file holding the snapshot of the current tmux session
+_tclaude_snapshot_file() {
+    echo "${XDG_STATE_HOME:-$HOME/.local/state}/tclaude/$(tmux display-message -p '#{session_name}').sh"
+}
+
+# Save the tclaude commands that resume the Claude Code sessions running in the current tmux session
+# Usage: tclaude_snapshot
+tclaude_snapshot() {
+    local commands file
+    # On failure, the previous snapshot is kept
+    if ! commands=$(tclaude_resume); then
+        echo "$commands"
+        return 1
+    fi
+
+    file=$(_tclaude_snapshot_file)
+    mkdir -p "${file%/*}"
+    # Keep the previous state: a snapshot taken after closing sessions must not lose them
+    if [ -f "$file" ] && [ "$(< "$file")" != "$commands" ]; then
+        mv "$file" "${file}.bak"
+    fi
+    echo "$commands" > "$file"
+    echo "$commands"
+    output_success "Saved to ${file}"
+}
+
+# Snapshot the current tmux session, in the background, once the Claude Code session started in a pane is running
+# Usage: _tclaude_auto_snapshot <pane-id>
+_tclaude_auto_snapshot() {
+    local pane="$1" file
+    file=$(_tclaude_snapshot_file)
+
+    # A snapshot older than the tmux server holds the sessions lost with it (reboot, kill-server):
+    # replacing it with the sessions started since would make them impossible to restore.
+    if [ -f "$file" ] && [ "$(date -r "$file" +%s)" -lt "$(tmux display-message -p '#{start_time}')" ]; then
+        output_warning "Snapshot not updated: ${file} dates from before tmux started. Run tclaude_restore to reopen its sessions, or tclaude_snapshot to replace it."
+        return
+    fi
+
+    # claude writes its session file once it has started, which takes longer when it builds a worktree.
+    # The nested subshell keeps zsh from reporting a background job.
+    (
+        {
+            for _ in $(seq 120); do
+                sleep 1
+                if _tclaude_live_session_files | xargs -r -d '\n' grep -qs "\"tmux\":\"[^\"]*\\.${pane}\""; then
+                    tclaude_snapshot
+                    break
+                fi
+            done
+        } > /dev/null 2>&1 &
+    )
+}
+
+# Reopen the Claude Code sessions saved by tclaude_snapshot for the current tmux session,
+# except the ones already running
+# Usage: tclaude_restore
+tclaude_restore() {
+    if [ -z "$TMUX" ]; then
+        output_error "tclaude_restore must be run inside a tmux session"
+        return 1
+    fi
+
+    local file
+    file=$(_tclaude_snapshot_file)
+    if [ ! -f "$file" ]; then
+        output_error "No snapshot for this tmux session (${file})"
+        return 1
+    fi
+
+    output_info "Restoring ${file}, saved on $(date -r "$file" '+%Y-%m-%d %H:%M')"
+    # Ids and names of the running sessions, in any tmux session
+    local running line
+    running=$(_tclaude_live_session_files | xargs -r -d '\n' jq -r '.sessionId, (.name // empty)')
+
+    # In a subshell: the snapshot changes directory before each group of sessions
+    (
+        # A snapshot taken while the sessions reopen would hold only the first ones
+        TCLAUDE_AUTO_SNAPSHOT=false
+
+        _tclaude_restore_session() {
+            # $2 is the name or the id given to --resume
+            if grep -qxF -- "$2" <<< "$running"; then
+                output_info "Already running, skipped: $2"
+                return
+            fi
+            tclaude "$@"
+        }
+
+        while IFS= read -r line <&3; do
+            eval "${line/#tclaude /_tclaude_restore_session }"
+        done 3< "$file"
+    )
+
+    # The snapshot now matches the running sessions: let the next tclaude update it
+    touch "$file"
 }
