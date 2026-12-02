@@ -55,6 +55,7 @@ doIt () {
     linkFiles "${ROOT_PATH}/.config/starship.toml" "${HOME}/.config/starship.toml"
     linkFiles "${ROOT_PATH}/.config/zellij/config.kdl" "${HOME}/.config/zellij/config.kdl"
     linkFiles "${ROOT_PATH}/.config/rtk" "${HOME}/.config/rtk"
+    linkFiles "${ROOT_PATH}/.config/zed" "${HOME}/.config/zed"
 
     mkdir -p "${HOME}/.local/bin"
     for script in script/*

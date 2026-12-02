@@ -1,0 +1,51 @@
+// Zed settings
+//
+// For information on how to configure Zed, see the Zed
+// documentation: https://zed.dev/docs/configuring-zed
+//
+// To see all of Zed's default settings without changing your
+// custom settings, run `zed: open default settings` from the
+// command palette (cmd-shift-p / ctrl-shift-p)
+{
+  "file_types": { // https://zed.dev/docs/reference/all-settings?highlight=file%20types#file-types
+    "Dockerfile": ["Dockerfile*"],
+    "YAML": ["*.yaml.tpl"],
+    "Make": ["Makefile.*"]
+  },
+  "cli_default_open_behavior": "new_window",
+  "agent_ui_font_size": 18.0,
+  "terminal": {
+    "font_size": 18.0
+  },
+  "markdown_preview": {
+    "font_size": 18.0
+  },
+  "agent_buffer_font_size": 18.0,
+  "project_panel": {
+    "dock": "left"
+  },
+  "git": {
+    "inline_blame": {
+      "enabled": false
+    },
+    "diff_base": "head"
+  },
+  "agent_servers": {
+    "claude-acp": {
+      "type": "registry"
+    }
+  },
+  "telemetry": {
+    "diagnostics": false,
+    "metrics": false,
+    "anthropic_retention": false
+  },
+  "base_keymap": "JetBrains",
+  "ui_font_size": 18.0,
+  "buffer_font_size": 17.0,
+  "theme": {
+    "mode": "system",
+    "light": "One Light",
+    "dark": "One Dark",
+  },
+}
