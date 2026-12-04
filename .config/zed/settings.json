@@ -7,9 +7,18 @@
 // custom settings, run `zed: open default settings` from the
 // command palette (cmd-shift-p / ctrl-shift-p)
 {
+  "restore_on_startup": "launchpad",
+  "soft_wrap": "prefer_line",
+  "tab_bar": {
+    "show_pinned_tabs_in_separate_row": true
+  },
+  "autosave": {
+    "after_delay": {
+      "milliseconds": 1000
+    }
+  },
   "file_types": { // https://zed.dev/docs/reference/all-settings?highlight=file%20types#file-types
     "Dockerfile": ["Dockerfile*"],
-    "YAML": ["*.yaml.tpl"],
     "Make": ["Makefile.*"]
   },
   "cli_default_open_behavior": "new_window",
