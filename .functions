@@ -438,7 +438,17 @@ tclaude() {
     shell_pane=$(tmux split-window -h -c "$work_dir" -t "$claude_pane" -P -F '#{pane_id}')
     # Read before claude starts: tmux reports the physical path, which may differ from $work_dir
     start_path=$(tmux display-message -p -t "$claude_pane" '#{pane_current_path}')
-    tmux send-keys -l -t "$claude_pane" "$cmd"
+    # Typed text that reaches the pane before its shell is ready is cut at 4095 bytes, Enter included
+    # (tty line limit), which breaks a long prompt: then type only a short command that sources the real one from a file.
+    local typed_cmd="$cmd"
+    if [ "$(printf '%s' "$cmd" | wc -c)" -ge 4095 ]; then
+        local cmd_file
+        cmd_file=$(mktemp "${TMPDIR:-/tmp}/tclaude.XXXXXX")
+        # One line: the shell parses it whole before running it, so the file can delete itself first.
+        printf 'rm -f -- %q; %s\n' "$cmd_file" "$cmd" > "$cmd_file"
+        typed_cmd="source $(printf '%q' "$cmd_file")"
+    fi
+    tmux send-keys -l -t "$claude_pane" "$typed_cmd"
     tmux send-keys -t "$claude_pane" Enter
     tmux select-pane -t "$claude_pane"
 
