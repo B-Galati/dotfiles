@@ -343,12 +343,7 @@ review() {
     # merge-requests/<id>/head from origin and checks it out in the worktree.
     local prompt="Review GitLab MR !${mr_id}: its head is checked out in this worktree, its target branch is origin/${target}."
     prompt+=" Read 'glab mr view ${mr_id}' for the intent, and its discussion threads ('glab api projects/:id/merge_requests/${mr_id}/discussions'): the author may already justify a choice there."
-    # Kalos ships its own review skill, which already challenges its findings.
-    if [[ "$(git remote get-url origin)" == *kalos/app.git ]]; then
-        prompt+=" Pass 1: run '/v3-code-review --effort ${effort} --model ${model} origin/${target}'."
-    else
-        prompt+=" Pass 1: run '/code-review ${effort} origin/${target}...HEAD --max-findings all'."
-    fi
+    prompt+=" Pass 1: run '/code-review ${effort} origin/${target}...HEAD --max-findings all'."
     # One pass misses findings, but later passes only bring minor points: 2 passes at most, as /implement does.
     # The /code-review level sets both its recipe and its agent's effort:
     # high costs about 6x low, but low skips test files.
@@ -357,10 +352,13 @@ review() {
     prompt+=" Pass 2: rerun '/code-review ${effort} origin/${target}...HEAD --max-findings all' alone; after the range, list every finding pass 1 found (file:line and the problem), not the ones from the MR threads, and ask for new ones only. Never run a third pass, even if pass 2 brings new findings."
     # Review passes hunt local defects: a simpler overall design only came up when I asked for it.
     prompt+=" Alongside pass 1, start a read-only design sub-agent (model ${model}, effort ${effort}) focused on the overall design only, never on details (naming, style, local code): could a simpler design deliver the same behaviour, e.g. by reusing an existing domain event, interface or service, or with fewer new classes and layers? It returns at most 3 proposals, each with what it removes or reuses and why it is simpler, or none."
-    prompt+=" Challenge every finding that pass 1 did not already challenge (with model ${model} effort ${effort}): a read-only sub-agent tries to refute it from the code at its file:line. It survives only if refutation fails; drop it if the diff did not introduce it, or if a bug finding has no concrete failing scenario. A performance claim is also checked on an adverse input. A design proposal survives only if the challenger finds it keeps the MR's behaviour and is really simpler."
-    prompt+=" Wait until every pass, the design sub-agent and every challenger have returned. Output: surviving findings (file:line, scenario), surviving design proposals, the passes run, every lookup a pass or a challenger says was refused (by a hook or a permission), then false positives with a one-line reason."
+    # Unit tests often repeat what a functional test already proves, and cost upkeep for no value.
+    prompt+=" Alongside pass 1, also start a read-only test sub-agent (model ${model}, effort ${effort}) on the unit tests the MR adds: for each one, is its behaviour already covered by a functional test (existing or added), and does it bring enough value for its upkeep (it pins an edge case a functional test cannot reach cheaply, rather than an implementation detail)? It returns each unit test worth removing, with the functional test that already covers it, or none."
+    prompt+=" Challenge every finding (with model ${model} effort ${effort}): a read-only sub-agent tries to refute it from the code at its file:line. It survives only if refutation fails; drop it if the diff did not introduce it, or if a bug finding has no concrete failing scenario. A performance claim is also checked on an adverse input. A design proposal survives only if the challenger finds it keeps the MR's behaviour and is really simpler. A test to remove survives only if the challenger finds the named functional test really fails when that behaviour breaks."
+    prompt+=" Wait until every pass, the design and test sub-agents and every challenger have returned. Output: surviving findings (file:line, scenario), surviving design proposals, surviving tests to remove, the passes run, every lookup a pass or a challenger says was refused (by a hook or a permission), then false positives with a one-line reason."
     prompt+=" Then draft one MR comment per surviving finding, in French: simple, polite and kind, and high level: the problem and its impact for the user or the codebase in one or two sentences, with the fix in a few words. Leave out the step-by-step scenario, the file:line (the draft note already sits on the line) and the code internals; the author asks if they want details."
     prompt+=" Draft each surviving design proposal as one general draft note (no position): a concrete improvement suggestion, not a question."
+    prompt+=" Draft each surviving test to remove as a question on that test, naming the functional test that already covers it."
     prompt+=" Before drafting, check each finding against those threads: drop it, or reply in the thread instead of opening a new one, when the author already answered it."
     prompt+=" Phrase each comment by confidence. A doubt or an optional point is a question, with the fix offered as an option: anything the MR description, its threads, its ticket or the behaviour already on origin/${target} could explain counts as a doubt. Only a clear error or omission, proven with high confidence, is a change request, asked politely and kindly. Thank the author."
     # Draft notes stay visible to me only until I submit the review from GitLab: I pick which ones reach the author.
