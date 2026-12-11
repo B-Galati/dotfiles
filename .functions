@@ -277,10 +277,12 @@ glab_cancel_user_pipelines() {
 # Usage: review [--model <model>] [--effort <low|medium|high|xhigh|max>] <mr-url|mr-id>
 review() {
     # --model and --effort apply to the session, every agent and the /code-review level
-    local usage="Usage: review [--model <model>] [--effort <low|medium|high|xhigh|max>] <mr-url|mr-id>"
-    local model="opus" effort="high" mr=""
+    # --quick: pass 1, challengers and draft notes only
+    local usage="Usage: review [--quick] [--model <model>] [--effort <low|medium|high|xhigh|max>] <mr-url|mr-id>"
+    local model="opus" effort="high" mr="" quick=false
     while [ $# -gt 0 ]; do
         case "$1" in
+            --quick) quick=true; shift ;;
             --model|--effort)
                 if [ $# -lt 2 ]; then
                     output_error "$1 requires a value. $usage"
@@ -337,6 +339,20 @@ review() {
         return 5
     fi
 
+    # The infection target lives in the git-ignored Makefile.user: the agent, reading only the Makefile,
+    # kept concluding it was missing. Ask make, and pass the MR's src/ files, not the target branch's.
+    local mutate="" infection_skip=""
+    if [ "$quick" = false ]; then
+        if ! make -n infection &> /dev/null; then
+            infection_skip="no 'make infection' target in this repository"
+        elif ! git fetch --quiet origin "merge-requests/${mr_id}/head"; then
+            infection_skip="could not fetch the MR head to list its files"
+        else
+            mutate=$(git diff --name-only --diff-filter=ACMRTUXB "origin/${target}...FETCH_HEAD" -- 'api/src/*.php' | sed 's|^api/||' | xargs)
+            [ -z "$mutate" ] && infection_skip="the MR changes no api/src PHP file"
+        fi
+    fi
+
     output_info "Starting Claude review of MR !${mr_id} in worktree pr-${mr_id}"
 
     # `claude --worktree` understands MR references: it fetches
@@ -349,13 +365,21 @@ review() {
     # high costs about 6x low, but low skips test files.
     # Run /code-review in this session, not through a sub-agent, so that its fork gets this session's model (--model).
     prompt+=" Run every /code-review yourself, never through a sub-agent."
-    prompt+=" Pass 2: rerun '/code-review ${effort} origin/${target}...HEAD --max-findings all' alone; after the range, list every finding pass 1 found (file:line and the problem), not the ones from the MR threads, and ask for new ones only. Never run a third pass, even if pass 2 brings new findings."
-    # Review passes hunt local defects: a simpler overall design only came up when I asked for it.
-    prompt+=" Alongside pass 1, start a read-only design sub-agent (model ${model}, effort ${effort}) focused on the overall design only, never on details (naming, style, local code): could a simpler design deliver the same behaviour, e.g. by reusing an existing domain event, interface or service, or with fewer new classes and layers? It returns at most 3 proposals, each with what it removes or reuses and why it is simpler, or none."
-    # Unit tests often repeat what a functional test already proves, and cost upkeep for no value.
-    prompt+=" Alongside pass 1, also start a read-only test sub-agent (model ${model}, effort ${effort}) on the unit tests the MR adds: for each one, is its behaviour already covered by a functional test (existing or added), and does it bring enough value for its upkeep (it pins an edge case a functional test cannot reach cheaply, rather than an implementation detail)? It returns each unit test worth removing, with the functional test that already covers it, or none."
-    prompt+=" Alongside pass 1, if the diff changes an OpenAPI spec (OAS: a YAML or JSON file with an 'openapi' or 'swagger' root key), start a read-only OAS sub-agent (model ${model}, effort ${effort}) focused on those spec changes only: do they match the code the MR changes (routes, parameters, request and response bodies, status codes, required fields, enums), do they break existing API clients (removed or renamed field, new required input, narrower type or enum), do they follow the conventions the rest of the spec already uses (naming, error responses, descriptions, examples), and is every changed line right: typos, grammar, wording, a description or summary whose meaning is wrong, unclear or does not match the behaviour, a wrong or inconsistent example, type, format, constraint or default, a missing or invalid \$ref? Leave nothing out: it reads every changed line of the spec as a reviewer of the public API documentation would. It returns each problem found with its file:line, or none."
-    prompt+=" Alongside pass 1, if the Makefile has an 'infection' target, run 'make infection' in the background (mutation tests); an escaped mutant on a line the MR changed becomes a finding: the test gap it reveals. If the target is missing or the run fails, say so in the output and go on."
+    if [ "$quick" = true ]; then
+        prompt+=" Run pass 1 only: no second pass and no sub-agent besides the challengers."
+    else
+        prompt+=" Pass 2: rerun '/code-review ${effort} origin/${target}...HEAD --max-findings all' alone; after the range, list every finding pass 1 found (file:line and the problem), not the ones from the MR threads, and ask for new ones only. Never run a third pass, even if pass 2 brings new findings."
+        # Review passes hunt local defects: a simpler overall design only came up when I asked for it.
+        prompt+=" Alongside pass 1, start a read-only design sub-agent (model ${model}, effort ${effort}) focused on the overall design only, never on details (naming, style, local code): could a simpler design deliver the same behaviour, e.g. by reusing an existing domain event, interface or service, or with fewer new classes and layers? It returns at most 3 proposals, each with what it removes or reuses and why it is simpler, or none."
+        # Unit tests often repeat what a functional test already proves, and cost upkeep for no value.
+        prompt+=" Alongside pass 1, also start a read-only test sub-agent (model ${model}, effort ${effort}) on the unit tests the MR adds: for each one, is its behaviour already covered by a functional test (existing or added), and does it bring enough value for its upkeep (it pins an edge case a functional test cannot reach cheaply, rather than an implementation detail)? It returns each unit test worth removing, with the functional test that already covers it, or none."
+        prompt+=" Alongside pass 1, if the diff changes an OpenAPI spec (OAS: a YAML or JSON file with an 'openapi' or 'swagger' root key), start a read-only OAS sub-agent (model ${model}, effort ${effort}) focused on those spec changes only: do they match the code the MR changes (routes, parameters, request and response bodies, status codes, required fields, enums), do they break existing API clients (removed or renamed field, new required input, narrower type or enum), do they follow the conventions the rest of the spec already uses (naming, error responses, descriptions, examples), and is every changed line right: typos, grammar, wording, a description or summary whose meaning is wrong, unclear or does not match the behaviour, a wrong or inconsistent example, type, format, constraint or default, a missing or invalid \$ref? Leave nothing out: it reads every changed line of the spec as a reviewer of the public API documentation would. It returns each problem found with its file:line, or none."
+        if [ -n "$mutate" ]; then
+            prompt+=" Alongside pass 1, run 'make infection MUTATE=\"${mutate}\"' in the background from the worktree root (mutation tests; TESTS defaults to the test classes the MR changes). If it reports that TESTS selects 0 tests or too many, rerun it once with TESTS='<phpunit filter of the test classes covering those files>'. An escaped mutant on a line the MR changed becomes a finding: the test gap it reveals. If the run fails, say so in the output and go on."
+        else
+            prompt+=" Mutation tests are skipped: ${infection_skip}. Say so in the output."
+        fi
+    fi
     prompt+=" Challenge every finding (with model ${model} effort ${effort}): a read-only sub-agent tries to refute it from the code at its file:line. It survives only if refutation fails; drop it if the diff did not introduce it, or if a bug finding has no concrete failing scenario. A performance claim is also checked on an adverse input. A design proposal survives only if the challenger finds it keeps the MR's behaviour and is really simpler. An OAS problem survives only if the challenger confirms it from the spec and the code. A test to remove survives only if the challenger finds the named functional test really fails when that behaviour breaks."
     prompt+=" Wait until every pass, the design, test and OAS sub-agents and every challenger have returned. Output: surviving findings (file:line, scenario), surviving design proposals, surviving tests to remove, surviving OAS problems, the mutation test result (run or skipped, escaped mutants kept), the passes run, every lookup a pass or a challenger says was refused (by a hook or a permission), then false positives with a one-line reason."
     prompt+=" Then draft one MR comment per surviving finding, in French: simple, polite and kind, and high level: the problem, its impact for the user or the codebase, and the fix, said briefly. Leave out the step-by-step scenario, the file:line (the draft note already sits on the line) and the code internals; the author asks if they want details."
